@@ -1,0 +1,74 @@
+# Publica el sitio en GitHub Pages en cada push a main (reemplaza al
+# "pages-build-deployment" automatico). Antes de publicar valida que todos los jars
+# que lista app.xml existan y tengan el tamano indicado; si algo no cuadra, NO publica
+# y las zonas siguen con la version anterior.
+#
+# Requiere: Settings -> Pages -> Build and deployment -> Source = "GitHub Actions".
+
+name: Publicar CocitodoFX
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # boton "Run workflow" para republicar sin hacer commit
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Descargar repo
+        uses: actions/checkout@v4
+
+      - name: Validar app.xml contra los jars
+        working-directory: files/cocitodofx/java21/dependencies
+        run: |
+          set -euo pipefail
+          errores=0
+          total=0
+          while read -r f s; do
+            total=$((total + 1))
+            if [ ! -f "$f" ]; then
+              echo "::error::Falta $f (aparece en app.xml)"
+              errores=$((errores + 1))
+            elif [ "$(stat -c %s "$f")" != "$s" ]; then
+              echo "::error::$f pesa $(stat -c %s "$f") bytes y app.xml dice $s"
+              errores=$((errores + 1))
+            fi
+          done < <(grep -o '<lib file="[^"]*"[^>]*size="[0-9]*"' app.xml | sed -E 's/.*file="([^"]*)".*size="([0-9]*)".*/\1 \2/')
+          if [ "$total" -eq 0 ]; then
+            echo "::error::app.xml no lista ningun archivo"
+            exit 1
+          fi
+          if [ "$errores" -gt 0 ]; then
+            echo "::error::$errores de $total archivos no coinciden. No se publica."
+            exit 1
+          fi
+          version=$(grep -o 'cocitodo-version" content="[^"]*' ../../whats-new.html | cut -d'"' -f3 || true)
+          echo "OK: $total archivos validados. Version ${version:-desconocida}"
+          {
+            echo "### CocitodoFX ${version:-(sin version)}"
+            echo ""
+            echo "- Archivos validados: $total"
+            echo "- Commit: \`${GITHUB_SHA::7}\` ${{ github.event.head_commit.message || 'publicacion manual' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preparar sitio
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+      - name: Publicar en GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
